@@ -1,65 +1,12 @@
-import {search} from './search.mjs';
-const $=id=>document.getElementById(id), sources={pdf:'教材原释义',supplement:'语境补充',dictionary:'词典候选'};
-let database=null,unit='all',results=[],shown=24,timer;
-const text=(tag,value,cls)=>{const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e;};
-function notify(message){$('toast').textContent=message;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',1800);}
-function locate(o){return `Unit ${o.unit} · ${o.section} · PDF 第 ${o.page} 页`;}
-function card(entry){
-  const a=text('article','','word-card'),top=text('div','','card-top');
-  top.append(text('h3',entry.english),text('span',sources[entry.meaningSource]||'补充释义',`source-tag ${entry.meaningSource}`));a.append(top);
-  if(entry.pos||entry.phonetic)a.append(text('div',[entry.phonetic,entry.pos].filter(Boolean).join('  '),'pronunciation'));
-  a.append(text('p',entry.meaning,'meaning'),text('div',entry.reason||'来自指定 PDF 的英文表达','match-reason'));
-  const f=text('div','','card-footer'),loc=text('span','','location'),o=entry.occurrences[0];
-  loc.append(text('b',`Unit ${o.unit}`),document.createTextNode(` · ${o.section} · 第 ${o.page} 页`));
-  if(entry.occurrences.length>1)loc.append(document.createTextNode(` · 共 ${entry.occurrences.length} 处`));
-  const copy=text('button','复制','copy');copy.type='button';copy.setAttribute('aria-label',`复制 ${entry.english}`);
-  copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(entry.english);notify('已复制英文');}catch{notify('未能复制，请长按或选择英文复制');}});
-  f.append(loc,copy);a.append(f);
-  const evidence=text('details','','evidence');evidence.append(text('summary','查看原文与全部出处'));
-  const body=text('div','','evidence-body');
-  if(entry.meaningSource==='dictionary')body.append(text('p','本条中文为补充词典的常见义，并非 PDF 原有中文。请结合下方片段判断实际语境。','dictionary-note'));
-  for(const occ of entry.occurrences){const row=text('div','','occurrence');row.append(text('div',locate(occ),'occurrence-label'),text('blockquote',occ.quote));body.append(row);}
-  evidence.append(body);a.append(evidence);return a;
-}
-function draw(){
-  $('results').replaceChildren();
-  for(const r of results.slice(0,shown))$('results').append(card(r));
-  $('more').hidden=shown>=results.length;$('more').textContent=`显示更多结果（还有 ${Math.max(0,results.length-shown)} 条）`;
-  $('footnote').hidden=!$('query').value.trim()||!results.length;
-}
-function updateURL(){const p=new URLSearchParams();if($('query').value.trim())p.set('q',$('query').value.trim());if(unit!=='all')p.set('unit',unit);if($('scope').value!=='all')p.set('scope',$('scope').value);history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));}
-function run(){
-  if(!database)return;shown=24;const q=$('query').value.trim();updateURL();
-  if(!q){
-    $('result-kicker').textContent='从一个意思开始';$('results-heading').textContent='词汇拾页';
-    const examples=['virtual reality','coverage','creativity','privacy','watershed','in the blink of an eye'];
-    results=examples.map(en=>database.entries.find(e=>e.english.toLowerCase()===en&&e.occurrences.some(o=>unit==='all'||String(o.unit)===unit)&&( $('scope').value!=='pdf'||e.meaningSource==='pdf'))).filter(Boolean).map(e=>({...e,occurrences:e.occurrences.filter(o=>unit==='all'||String(o.unit)===unit)}));
-    $('status').textContent='输入一个中文意思，查看所有匹配表达和它们的出处。';draw();return;
-  }
-  results=search(database.entries,q,{unit,scope:$('scope').value});
-  $('result-kicker').textContent='从中文出发 · 回到原文';$('results-heading').textContent=`“${q}” 的查询结果`;
-  const reviewed=results.filter(r=>r.meaningSource!=='dictionary').length;
-  $('status').textContent=results.length?`找到 ${results.length} 条结果 · 教材与语境补充 ${reviewed} 条，词典候选 ${results.length-reviewed} 条`:'没有找到匹配结果。';
-  draw();if(!results.length){const empty=text('div','','empty');empty.append(text('strong','换一个说法，或放宽筛选'),text('div','试试较短的中文关键词，例如“改变”“认识”。'),text('div','未找到表示当前释义索引未匹配，不代表 PDF 中一定没有相应表达。'));$('results').append(empty);}
-}
-$('search-form').addEventListener('submit',e=>{e.preventDefault();run();});
-let debounce;$('query').addEventListener('input',()=>{clearTimeout(debounce);debounce=setTimeout(run,180);});
-document.querySelectorAll('[data-query]').forEach(b=>b.addEventListener('click',()=>{$('query').value=b.dataset.query;run();$('query').focus();}));
-document.querySelectorAll('[data-unit]').forEach(b=>b.addEventListener('click',()=>{unit=b.dataset.unit;document.querySelectorAll('[data-unit]').forEach(x=>{x.classList.toggle('active',x===b);x.setAttribute('aria-pressed',String(x===b));});run();}));
-$('scope').addEventListener('change',run);$('more').addEventListener('click',()=>{shown+=24;draw();});
-function coverage(meta){
-  const container=$('coverage-content');container.replaceChildren(text('p',meta.description));
-  const table=document.createElement('table'),head=document.createElement('thead'),tr=document.createElement('tr');for(const h of ['单元','PDF 页','主要内容','检查说明'])tr.append(text('th',h));head.append(tr);table.append(head);
-  const body=document.createElement('tbody');for(const p of meta.pages){const row=document.createElement('tr');for(const val of [`Unit ${p.unit}`,p.page,p.section,p.notes||'已按页面核对可辨认印刷文字'])row.append(text('td',val));body.append(row);}table.append(body);container.append(table);
-  container.append(text('p','页码是 PDF 顺序页码，不是教材印刷页码。手写批注、扫描水印不纳入教材词库。词组按原文实际表达整理，不把跨句的单词拼成词组。'));
-  if(meta.gaps?.length)container.append(text('p',meta.gaps.join('；'),'warning'));
-  if(meta.dictionary){const p=text('p','普通单词的补充中文来自 ');const a=text('a',meta.dictionary.name);a.href=meta.dictionary.url;a.target='_blank';a.rel='noreferrer';p.append(a,document.createTextNode('。仅以 PDF 中的英文形式查取释义，不把外部词典的其他英文词条加入结果。'));container.append(p);}
-  if(meta.untranslated?.length)container.append(text('p',`仍未建立中文释义的原文形式：${meta.untranslated.join('、')}。可用英文查询这些形式。`,'warning'));
-}
-try{
-  const response=await fetch('./vocabulary.json',{cache:'no-cache'});if(!response.ok)throw new Error('词库请求失败');database=await response.json();
-  if(!Array.isArray(database.entries)||!database.entries.length)throw new Error('词库数据为空');
-  $('entry-count').textContent=new Set(database.entries.map(e=>e.english.toLowerCase())).size.toLocaleString();coverage(database.meta);
-  const p=new URLSearchParams(location.search);$('query').value=(p.get('q')||'').slice(0,120);const u=p.get('unit');if(['2','3'].includes(u)){unit=u;document.querySelectorAll('[data-unit]').forEach(b=>{b.classList.toggle('active',b.dataset.unit===unit);b.setAttribute('aria-pressed',String(b.dataset.unit===unit));});}if(['pdf','reviewed'].includes(p.get('scope')))$('scope').value=p.get('scope');
-  $('query').disabled=false;$('submit').disabled=false;run();
-}catch(error){$('status').textContent='词库未能加载，请检查网络后刷新页面。';$('results').append(text('p','若使用本地文件，请通过本地 HTTP 服务打开网站。','empty'));console.error(error);}
+import {search,createIndex} from './search.mjs';
+const $=id=>document.getElementById(id),text=(tag,value,cls)=>{const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e;};
+const categories={adjective_preposition:'形容词搭配',phrasal_verb:'动词短语',verb_phrase:'动词短语',verb_collocation:'动词搭配',noun_collocation:'名词搭配',adjective_collocation:'形容词搭配',fixed_expression:'固定表达',academic_writing:'学术写作表达',prepositional_phrase:'介词短语',adjective_phrase:'形容词搭配',noun_phrase:'名词搭配',writing:'学术写作表达'};
+let database,index,results=[],shown=24,timer;
+function highlight(el,value,matched){const set=new Set(matched||[]);for(const part of value.split(/([a-z]+(?:'[a-z]+)?)/gi))el.append(set.has(part.toLowerCase())?text('mark',part):document.createTextNode(part));}
+function card(entry){const a=text('article','','word-card'),top=text('div','','card-top'),h=text('h3','');highlight(h,entry.english,entry.matchedTokens);top.append(h,text('span',categories[entry.category]||'多词表达','source-tag'));a.append(top,text('p',entry.meaning,'meaning'),text('div',entry.reason||'来自指定 Unit 3 PDF','match-reason'));
+const f=text('div','','card-footer'),o=entry.occurrences[0],copy=text('button','复制','copy');copy.type='button';copy.setAttribute('aria-label','复制 '+entry.english);copy.onclick=async()=>{try{await navigator.clipboard.writeText(entry.english);$('toast').textContent='已复制词组';}catch{$('toast').textContent='请长按英文选择复制';}$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2000);};f.append(text('span',o.section+' · PDF 第 '+o.page+' 页 · '+entry.occurrences.length+' 处','location'),copy);a.append(f);
+const details=text('details','','evidence');details.append(text('summary','查看原文与全部出处'));const body=text('div','','evidence-body');body.append(text('p',entry.meaningSource==='pdf'?'中文释义：PDF 原有释义':'中文释义：按原文语境整理','occurrence-label'));for(const occ of entry.occurrences){const row=text('div','','occurrence');row.append(text('div','Unit 3 · '+occ.section+' · PDF 第 '+occ.page+' 页'+(occ.paragraph?' · 段落 '+occ.paragraph:''),'occurrence-label'),text('blockquote',occ.quote));body.append(row);}details.append(body);a.append(details);return a;}
+function draw(){$('results').replaceChildren(...results.slice(0,shown).map(card));$('more').hidden=shown>=results.length;if(!results.length)$('results').append(text('p','没有找到符合此关键词的词组。试试其他英文词或较短的中文释义。','empty'));}
+function run(){if(!index)return;shown=24;const q=$('query').value.trim(),p=new URLSearchParams();if(q)p.set('q',q);history.replaceState(null,'',location.pathname+(q?'?'+p:''));if(q){results=search(index,q);$('status').textContent='找到 '+results.length+' 条词组 · 按匹配程度排序';}else{results=['in contrast','be prone to','engage in','come up with','in conclusion','take in'].map(en=>database.entries.find(e=>e.english.toLowerCase()===en)).filter(Boolean);$('status').textContent='输入一个英文关键词或中文意思，找回完整表达。';}draw();}
+$('search-form').onsubmit=e=>{e.preventDefault();run();};let debounce;$('query').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(run,180);};document.querySelectorAll('[data-query]').forEach(b=>b.onclick=()=>{$('query').value=b.dataset.query;run();});$('more').onclick=()=>{shown+=24;draw();};
+try{const r=await fetch('./vocabulary.json',{cache:'no-cache'});if(!r.ok)throw Error('词库加载失败');database=await r.json();index=createIndex(database.entries);$('entry-count').textContent=index.entries.length.toLocaleString();$('query').value=new URLSearchParams(location.search).get('q')||'';const coverage=$('coverage-content');coverage.replaceChildren();for(const p of database.meta.pages)coverage.append(text('p','PDF 第 '+p.page+' 页 · '+p.section+' · '+p.phraseCount+' 个词组'+(p.notes?' · '+p.notes:'')));$('query').disabled=false;$('submit').disabled=false;run();}catch(e){$('status').textContent='词库未能加载，请检查网络后刷新。';console.error(e);}

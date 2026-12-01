@@ -1,33 +1,16 @@
-export const normalize = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/[‐‑–—]/g,'-').replace(/[\s·，,；;。.!！?？、:：()（）]/g,'');
-export function evaluate(entry, query) {
-  const q=normalize(query);if(!q)return null;
-  const en=normalize(entry.english), meanings=String(entry.meaning).split(/[；;\n]/).map(normalize).filter(Boolean);
-  const aliases=(entry.aliases||[]).map(normalize).filter(Boolean);
-  let score=0,reason='';
-  if(en===q){score=1100;reason='英文精确匹配';}
-  else if(meanings.includes(q)){score=1000;reason='释义精确匹配';}
-  else if(aliases.includes(q)){score=940;reason='近义表达匹配';}
-  else if(meanings.some(m=>m.includes(q))){score=800;reason='释义关键词匹配';}
-  else if(aliases.some(a=>a.includes(q))){score=720;reason='近义关键词匹配';}
-  else if(/^[a-z\s'-]+$/i.test(query)&&en.includes(q)){score=650;reason='英文部分匹配';}
-  else {
-    const terms=String(query).trim().split(/[\s，,、；;]+/).map(normalize).filter(Boolean);
-    if(terms.length>1&&terms.every(t=>meanings.some(m=>m.includes(t)))){score=600;reason='多个关键词匹配';}
-  }
-  if(!score)return null;
-  // Context-reviewed meanings precede broad dictionary senses at the same match level.
-  score+=entry.meaningSource==='pdf'?25:entry.meaningSource==='supplement'?10:-200;
-  return {score,reason};
-}
-export function search(entries, query, {unit='all',scope='all'}={}) {
-  const found=[];
-  for(const entry of entries){
-    if(scope==='pdf'&&entry.meaningSource!=='pdf')continue;
-    if(scope==='reviewed'&&entry.meaningSource==='dictionary')continue;
-    const occurrences=entry.occurrences.filter(o=>unit==='all'||String(o.unit)===String(unit));
-    if(!occurrences.length)continue;
-    const match=evaluate(entry,query);if(match)found.push({...entry,occurrences,...match});
-  }
-  const contextMatches=new Set(found.filter(e=>e.meaningSource!=='dictionary').map(e=>normalize(e.english)));
-  return found.filter(e=>e.meaningSource!=='dictionary'||!contextMatches.has(normalize(e.english))).sort((a,b)=>b.score-a.score||a.english.localeCompare(b.english,'en'));
-}
+export const tokens = value => String(value??'').normalize('NFKC').toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g)||[];
+export const normalize=value=>tokens(value).join(' ');
+export const isPhrase=value=>(String(value).match(/[a-z]+(?:[-'][a-z]+)*/gi)||[]).length>=2;
+const families=[['be','is','are','was','were','been','being'],['hold','held','holding'],['see','sees','seen','seeing'],['take','takes','taking','taken'],['come','comes','coming'],['choose','chooses','chosen'],['give','gives','giving'],['do','does','doing','done'],['have','has','having'],['put','putting'],['write','writing'],['engage','engages','engaged','engaging'],['involve','involves','involved','involving'],['characterize','characterized'],['associate','associated'],['connect','connected'],['refer','referred'],['apply','applied'],['recognize','recognizing'],['imagine','imagining'],['provide','providing'],['avoid','avoiding'],['repeat','repeating'],['focus','focusing'],['donate','donating'],['vote','voting'],['deceive','deceiving'],['rate','rated'],['combine','combining'],['recommendation','recommendations'],['idea','ideas'],['representation','representations'],['study','studies']];
+const stems=new Map(families.flatMap(f=>f.map(w=>[w,f[0]]))),stem=w=>stems.get(w)||w;
+export function distance(a,b){let row=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,row[j]+1,row[j-1]+(a[i-1]!==b[j-1]));row=next;}return row[b.length];}
+function tokenMatch(q,t){if(q===t)return 1;if(stem(q)===stem(t))return 2;if(t.startsWith(q))return 3;if(q.length>=3&&t.includes(q))return 4;if(q.length>=4&&Math.abs(q.length-t.length)<=(q.length>=7?2:1)&&distance(q,t)<=(q.length>=7?2:1))return 5;return 99;}
+const labels=['完整词组精确匹配','完整单词匹配','词形变化匹配','单词前缀匹配','单词部分匹配','拼写接近匹配'];
+export function evaluate(entry,query){const q=String(query).normalize('NFKC').trim().toLowerCase();if(!q)return null;
+if(/[\u3400-\u9fff]/.test(q)){const terms=q.split(/\s+/);if(!terms.every(t=>entry.meaning.includes(t)))return null;return {score:entry.meaning===q?1200:1000,reason:'中文释义关键词匹配',matchedTokens:[]};}
+const qt=tokens(q);if(!qt.length)return null;let best=null;
+for(const form of [entry.english,...entry.aliases||[]]){const ft=tokens(form);let level=0,matched=[];
+if(normalize(form)!==qt.join(' ')){const used=new Set();let failed=false;for(const word of qt){const cs=ft.map((t,i)=>({t,i,l:tokenMatch(word,t)})).filter(x=>!used.has(x.i)).sort((a,b)=>a.l-b.l);const c=cs[0];if(!c||c.l===99){failed=true;break;}used.add(c.i);level=Math.max(level,c.l);matched.push(c.t);}if(failed)continue;}else matched=ft;
+const score=1200-level*150-Math.max(0,ft.length-qt.length);if(!best||score>best.score)best={score,reason:labels[level],matchedTokens:matched};}return best;}
+export function createIndex(entries){const valid=entries.filter(e=>isPhrase(e.english)&&e.occurrences?.length&&e.occurrences.every(o=>o.unit===3));const tokenIndex=new Map();valid.forEach((e,i)=>new Set([e.english,...e.aliases||[]].flatMap(tokens)).forEach(t=>{if(!tokenIndex.has(t))tokenIndex.set(t,new Set());tokenIndex.get(t).add(i);}));return {entries:valid,tokenIndex};}
+export function search(source,query){const index=Array.isArray(source)?createIndex(source):source,q=tokens(query);let candidates=index.entries;if(!/[\u3400-\u9fff]/.test(query)&&q.length){let ids=null;for(const word of q){const found=new Set();for(const [t,list] of index.tokenIndex)if(tokenMatch(word,t)<99)for(const id of list)found.add(id);ids=ids===null?found:new Set([...ids].filter(i=>found.has(i)));}candidates=[...ids||[]].map(i=>index.entries[i]);}return candidates.map(e=>{const m=evaluate(e,query);return m?{...e,...m}:null;}).filter(Boolean).sort((a,b)=>b.score-a.score||a.english.localeCompare(b.english,'en'));}
